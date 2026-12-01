@@ -1,3 +1,5 @@
+import {createClientId,isLocalPlayer} from './session.mjs?v=1';
+import {layoutLyrics} from './lyrics-layout.mjs?v=1';
 import {LocalMicrophone,Player} from './audio-engine.mjs?v=native-mic-1';
 import {midiFromHz,eligibleDuration,singingFrame,singingQuality,makeTestTone,songSync} from './music.mjs?v=note-roll-1';
 
@@ -6,14 +8,15 @@ if(new URLSearchParams(location.search).has('audio-test')) {
 } else {
 const $=id=>document.getElementById(id);
 const audio=$('audio'),player=new Player(audio);
-const remote=new URLSearchParams(location.search).get('controle')==='1';
-const clientId=crypto.randomUUID();
+const remote=new URLSearchParams(location.search).get('controle')==='1'||!isLocalPlayer(location.hostname);
+const clientId=createClientId();
+let remotePrepared=false,commandChain=Promise.resolve();
 const microphone=new LocalMicrophone(api,clientId);
 microphone.onEnded=()=>{void stopMic();toast('A captura local do microfone foi encerrada.');};
 document.body.classList.toggle('remote',remote);
 let library=[],room={queue:[],history:[],jobs:[]},phoneUrls=[],song=null,owner=false;
 let selecting=false,micBusy=false,earned=0,scoreStart=0,scoreReferenceStart=0,lastTime=0,hasSung=false;
-let midi=null,scoreEnabled=false,sync=0,currentLine=-1,rows=[],lastFrame=0;
+let midi=null,scoreEnabled=false,sync=0,currentLine=-1,rows=[],displayLines=[],lastFrame=0;
 let latency=Number(localStorage.getItem('sala-latency')||100);
 let libraryKey='',queueKey='',historyKey='',jobKey='',resultPending=false,roundFinished=false;
 let testUrl=null,reviewingJob=null,identifyGeneration=0,deletingSong=null,trashSupported=false;
@@ -28,24 +31,24 @@ function toast(message){$('toast').textContent=message;$('toast').hidden=false;c
 function run(fn){return (...args)=>Promise.resolve().then(()=>fn(...args)).catch(error=>toast(error.message));}
 async function api(route,data){const response=await fetch('/api'+route,data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{});const result=await response.json();if(!response.ok)throw new Error(result.error||'Não foi possível concluir.');return result;}
 const action=(type,data={})=>api('/action',{action:type,clientId,...data});
-function view(stage){$('stageView').hidden=!stage;$('libraryView').hidden=stage;$('stageTab').setAttribute('aria-pressed',String(stage));$('libraryTab').setAttribute('aria-pressed',String(!stage));window.scrollTo(0,0);currentLine=-1;}
+function view(stage){$('stageView').hidden=!stage;$('libraryView').hidden=stage;$('stageTab').setAttribute('aria-pressed',String(stage));$('libraryTab').setAttribute('aria-pressed',String(!stage));window.scrollTo(0,0);currentLine=-1;if(stage&&song)renderLines();}
 $('stageTab').onclick=()=>view(true);$('libraryTab').onclick=$('backButton').onclick=()=>view(false);
 function points(){return hasSung?Math.min(10000,Math.round(10000*earned/Math.max(.001,eligibleDuration(song?.notes||[],scoreReferenceStart)))):0;}
 function resetScore(){roundFinished=false;voiceTrail=[];noteHits.clear();earned=0;hasSung=false;scoreStart=audio.currentTime;scoreReferenceStart=scoreStart+sync-latency/1000;lastTime=audio.currentTime;scoreEnabled=!!microphone.scoring;$('score').textContent='0000';$('quality').textContent=scoreEnabled?'Solte a voz':'Pronto para cantar?';}
 async function refreshLibrary(){const result=await api('/library');library=result.songs;phoneUrls=result.phoneUrls;trashSupported=!!result.trashSupported;$('trashButton').hidden=!trashSupported;$('trashCount').textContent=result.trashCount||0;
   if(song&&!library.some(item=>item.id===song.id)){player.pause();void stopMic();if(owner){owner=false;void action('release').catch(()=>{});}song=null;player.songId=null;audio.removeAttribute('src');audio.load();rows=[];voiceTrail=[];noteHits.clear();earned=0;hasSung=false;scoreEnabled=false;$('songTitle').textContent='Escolha uma música';$('songArtist').textContent='KARAOKÊ EM CASA';$('score').textContent='0000';$('quality').textContent='Pronto para cantar?';$('lyricsTrack').replaceChildren(el('p','','Escolha uma música na biblioteca.'));$('lyricsTrack').style.transform='';$('backdrop').style.backgroundImage='';$('lyricCue').textContent='';$('elapsed').textContent='0:00';$('duration').textContent='0:00';}
-  renderLibrary();renderRoom();}
+  renderLibrary();renderRoom();renderRemote();}
 
 function renderLibrary(){const query=$('filter').value.toLocaleLowerCase('pt-BR');$('songCount').textContent=library.length;$('songList').replaceChildren();
   for(const item of library.filter(s=>(s.title+' '+s.artist).toLocaleLowerCase('pt-BR').includes(query))){
     const card=el('article','song-card'),cover=el('button','cover-button');cover.setAttribute('aria-label',`Selecionar ${item.title}`);
     if(item.cover){const image=el('img');image.src=item.cover;image.alt='';image.loading='lazy';cover.append(image);}else cover.append(el('span','cover-fallback','♫'));
-    cover.onclick=run(()=>remote?enqueue(item.id):choose(item.id));
+    cover.onclick=run(()=>remote?sendRemote('select',{songId:item.id,singer:singer()}):choose(item.id));
     const info=el('div','song-info'),buttons=el('div','card-actions');info.append(el('strong','',item.title),el('p','',item.artist));
     const record=el('div','song-record');
     if(item.highScore){record.append(el('small','','RECORDE'),el('b','',`${item.highScore.score.toLocaleString('pt-BR')} pontos`),el('span','',`por ${item.highScore.singer}`));}else record.append(el('span','muted','Ainda sem recorde'));
     info.append(record);
-    const sing=el('button','',remote?'Entrar na fila':'Cantar'),add=el('button','','＋ Fila');sing.onclick=cover.onclick;add.onclick=run(()=>enqueue(item.id));buttons.append(sing,add);if(trashSupported){const remove=el('button','song-delete','Excluir');remove.setAttribute('aria-label',`Excluir ${item.title}, ${item.artist}`);remove.onclick=()=>{deletingSong=item;$('deleteSongName').textContent=item.artist+' — '+item.title;$('deleteSongError').textContent='';$('deleteSongDialog').showModal();};buttons.append(remove);}info.append(buttons);card.append(cover,info);$('songList').append(card);
+    const sing=el('button','',remote?'Cantar no PC':'Cantar'),add=el('button','','＋ Fila');sing.onclick=cover.onclick;add.onclick=run(()=>enqueue(item.id));buttons.append(sing,add);if(trashSupported){const remove=el('button','song-delete','Excluir');remove.setAttribute('aria-label',`Excluir ${item.title}, ${item.artist}`);remove.onclick=()=>{deletingSong=item;$('deleteSongName').textContent=item.artist+' — '+item.title;$('deleteSongError').textContent='';$('deleteSongDialog').showModal();};buttons.append(remove);}info.append(buttons);card.append(cover,info);$('songList').append(card);
   }
   if(!$('songList').children.length)$('songList').append(el('p','empty',query?'Nenhuma música encontrada.':'Busque uma música ou cole um link no campo de busca.'));
 }
@@ -55,18 +58,73 @@ function renderRoom(){
   const h=JSON.stringify(room.history);if(h!==historyKey){historyKey=h;$('history').replaceChildren();for(const item of room.history.slice(0,5)){const row=el('div','history-item');row.append(el('b','',item.score.toLocaleString('pt-BR')),el('strong','',item.singer),el('small','',item.title));$('history').append(row);}if(!room.history.length)$('history').append(el('p','empty','Seu primeiro show aparece aqui.'));}
   const job=room.jobs?.[0],j=JSON.stringify(job);if(j!==jobKey){const previous=jobKey;jobKey=j;$('job').hidden=!job;if(job){$('job').replaceChildren(el('p','eyebrow',job.status==='done'?'PRONTA PARA CANTAR':job.status==='awaiting_lyrics'?'LETRA PARA REVISAR':job.status==='cancelled'?'IMPORTAÇÃO CANCELADA':job.status==='error'?'VERIFICAR IMPORTAÇÃO':'PREPARANDO MÚSICA'),el('h2','',job.title),el('p',job.status==='error'?'error':'muted',job.stage+(job.percent!=null&&job.status==='running'?` · ${Math.round(job.percent)}%`:'')));if(job.reviewAvailable){const review=el('button','primary review-job-button','Comparar e revisar letra');review.onclick=run(()=>openLyricsReview(job.id));$('job').append(review);}if(job.lyricsComparison?.similarity!=null)$('job').append(el('p','muted',`${job.lyricsComparison.similarity}% de semelhança textual · ${job.lyricsComparison.differences||0} trechos diferentes`));if(job.status==='done'&&previous)void refreshLibrary().catch(error=>toast(error.message));}}
 }
-function applyRoom(next){room=next;if(owner&&room.owner!==clientId){owner=false;player.pause();void stopMic();toast('Outro player assumiu a sala.');}renderRoom();}
+function applyRoom(next){room=next;if(owner&&room.owner!==clientId){owner=false;player.pause();void stopMic();toast('Outro player assumiu a sala.');}renderRoom();renderRemote();}
 const events=new EventSource('/api/events');events.onopen=()=>$('connection').textContent='Sala conectada';events.onerror=()=>$('connection').textContent='Reconectando…';events.onmessage=event=>{try{applyRoom(JSON.parse(event.data));}catch(error){console.error(error);}};
 events.addEventListener('library',()=>{void refreshLibrary().catch(error=>toast(error.message));});
-events.addEventListener('command',event=>{if(!owner||remote)return;const command=JSON.parse(event.data);if(command.action==='pause')player.pause();if(command.action==='skip')run(nextSong)();});
+events.addEventListener('command',event=>{
+  if(remote)return;const command=JSON.parse(event.data);
+  if(command.target){if(command.target!==clientId||!remotePrepared)return;commandChain=commandChain.then(()=>executeRemote(command));}
+  else if(owner){if(command.action==='pause')player.pause();if(command.action==='skip')run(nextSong)();}
+});
+async function sendRemote(type,settings={}){await api('/remote',{action:type,...settings});}
+function renderRemote(){
+  if(!remote)return;
+  const ready=!!room.remote?.ready,current=library.find(item=>item.id===room.current);
+  $('remoteStatus').textContent=ready?'PC conectado · som e microfone no computador':'Prepare o controle em Usar celular, no PC, e mantenha a página aberta.';
+  $('remoteSong').textContent=current?`${current.artist} — ${current.title}`:'Escolha uma música na biblioteca';
+  $('remoteProgress').textContent=current?`${clock(room.time)} · ${Number(room.score||0).toLocaleString('pt-BR')} pontos`:'';
+  $('remotePlay').textContent=room.playing?'Pausar':'Reproduzir';
+  $('remoteMic').textContent=room.remote?.microphone?'Desativar microfone do PC':'Ativar microfone do PC';
+  for(const button of $('remoteControls').querySelectorAll('button,input'))button.disabled=!ready;
+  $('remoteNext').disabled=!ready||!room.queue.length;
+  if(document.activeElement!==$('remoteVolume'))$('remoteVolume').value=Math.round((room.remote?.volume??.75)*100);
+  $('remoteSync').textContent=`${(room.remote?.sync||0).toFixed(1).replace('.',',')} s`;
+  for(const track of ['instrumental','original'])$('remote'+(track==='instrumental'?'Instrumental':'Original')).setAttribute('aria-pressed',String(room.remote?.track===track));
+}
+async function heartbeatRemote(){if(remote||!remotePrepared)return;await api('/player/heartbeat',{clientId,volume:audio.volume,track:player.track,sync,microphone:microphone.active});}
+setInterval(()=>{void heartbeatRemote().catch(()=>{});},4000);
+async function executeRemote(command){
+  let error='';
+  try{
+    if(resultPending)throw new Error('Aguarde o resultado terminar de salvar.');
+    if(['select','play'].includes(command.action)&&$('phoneDialog').open)$('phoneDialog').close();
+    if(command.action==='select'){
+      if(!audio.paused)throw new Error('Pause a música atual antes de escolher outra, ou use Próxima da fila.');
+      if($('resultDialog').open)$('resultDialog').close();
+      $('singer').value=command.singer;localStorage.setItem('sala-singer',command.singer);
+      await choose(command.songId,true);
+    }else if(command.action==='play')await play();
+    else if(command.action==='pause')player.pause();
+    else if(command.action==='next')await nextSong();
+    else if(command.action==='volume')audio.volume=command.value;
+    else if(command.action==='track'){await player.switchTrack(command.value);lastTime=audio.currentTime;updateTrack();}
+    else if(command.action==='sync')setSync(command.value===0?0:sync+command.value);
+    else if(command.action==='microphone'){if(micBusy)throw new Error('Aguarde a ativação do microfone.');if(microphone.active!==command.enabled)await toggleMic();}
+    else if(command.action==='singer'){$('singer').value=command.value;localStorage.setItem('sala-singer',command.value);}
+    else if(command.action==='library'){if($('resultDialog').open)returnToLibrary();else view(false);}
+    $('volume').value=Math.round(audio.volume*100);await sendState();await heartbeatRemote();
+  }catch(cause){error=cause.name==='NotAllowedError'?'No PC, clique em Preparar PC para controle para liberar a reprodução.':cause.message;}
+  await api('/player/ack',{clientId,id:command.id,error}).catch(()=>{});
+}
+$('remotePlay').onclick=run(()=>sendRemote(room.playing?'pause':'play'));
+$('remoteNext').onclick=run(()=>sendRemote('next'));
+$('remoteLibrary').onclick=run(()=>sendRemote('library'));
+$('remoteMic').onclick=run(()=>sendRemote('microphone',{enabled:!room.remote?.microphone}));
+$('remoteVolume').onchange=run(()=>sendRemote('volume',{value:+$('remoteVolume').value/100}));
+$('remoteInstrumental').onclick=run(()=>sendRemote('track',{value:'instrumental'}));
+$('remoteOriginal').onclick=run(()=>sendRemote('track',{value:'original'}));
+$('remoteLater').onclick=run(()=>sendRemote('sync',{value:-.1}));
+$('remoteEarlier').onclick=run(()=>sendRemote('sync',{value:.1}));
+$('remoteSync').onclick=run(()=>sendRemote('sync',{value:0}));
+$('remoteSinger').onclick=run(()=>sendRemote('singer',{value:singer()}));
 async function claim(){if(remote)throw new Error('Toque a música no computador.');await action('claim');owner=true;}
 async function choose(id,autoplay=false){
   if(selecting||player.loading)return;selecting=true;
-  try{player.pause();if(owner&&!microphone.active){owner=false;await action('release');}const selected=await api('/song/'+id);await player.load(id);song=selected;sync=songSync(localStorage.getItem('sala-sync-'+song.id));updateSync();resetScore();$('songTitle').textContent=song.title;$('songArtist').textContent=song.artist;$('original').disabled=!song.hasOriginal;$('backdrop').style.backgroundImage=song.cover?`url("${song.cover}")`:'';renderLines();updateTrack();view(true);if(autoplay)await play();}finally{selecting=false;}
+  try{player.pause();if(owner&&!microphone.active){owner=false;await action('release');}const selected=await api('/song/'+id);await player.load(id);song=selected;sync=songSync(localStorage.getItem('sala-sync-'+song.id));updateSync();resetScore();$('songTitle').textContent=song.title;$('songArtist').textContent=song.artist;$('original').disabled=!song.hasOriginal;$('backdrop').style.backgroundImage=song.cover?`url("${song.cover}")`:'';updateTrack();view(true);if(autoplay)await play();}finally{selecting=false;}
 }
 async function play(){if(!song){toast('Escolha uma música na biblioteca.');view(false);return;}if(audio.ended){toast('Música encerrada. Escolha uma música na biblioteca.');return;}await claim();await player.play();sendState();}
-async function nextSong(){if(remote)return action('skip');if(!room.queue.length){toast('A fila está vazia.');return;}const next=room.queue[0];await claim();$('singer').value=next.singer;await choose(next.songId,true);await action('consume',{id:next.id});}
-function sendState(){if(owner&&song)void action('update',{songId:song.id,playing:!audio.paused,time:audio.currentTime,score:points(),singer:singer()}).catch(()=>{});}
+async function nextSong(){if(remote)return sendRemote('next');if(!room.queue.length){toast('A fila está vazia.');return;}const next=room.queue[0];await claim();$('singer').value=next.singer;await choose(next.songId,true);await action('consume',{id:next.id});}
+function sendState(){if(owner&&song)return action('update',{songId:song.id,playing:!audio.paused,time:audio.currentTime,score:points(),singer:singer()}).catch(()=>{});}
 setInterval(sendState,2000);
 function updateTrack(){for(const track of ['instrumental','original'])$(track).setAttribute('aria-pressed',String(player.track===track));}
 for(const track of ['instrumental','original'])$(track).onclick=run(async()=>{await player.switchTrack(track);lastTime=audio.currentTime;updateTrack();});
@@ -80,7 +138,7 @@ audio.addEventListener('ended',run(async()=>{
   const firstNote=song.notes.find(note=>note.kind!=='F'),partial=!firstNote||scoreReferenceStart>firstNote.start;
   $('resultScore').textContent=score.toLocaleString('pt-BR');$('resultSinger').textContent=name;
   $('resultSong').textContent=`${song.artist} — ${song.title}`;
-  $('resultHint').textContent=scored?(partial?'Pontuação do trecho cantado. Cante desde o começo para disputar o recorde.':'Seus acertos, de 0 a 10.000 pontos.'):'Nenhum ponto nesta rodada. Ative o microfone e cante para pontuar.';
+  $('resultHint').textContent=scored?(partial?'Pontuação do trecho cantado, válida para o recorde da música.':'Seus acertos, de 0 a 10.000 pontos.'):'Nenhum ponto nesta rodada. Ative o microfone e cante para pontuar.';
   $('resultRecord').textContent='';$('resultLibrary').disabled=true;$('resultLibrary').textContent='Finalizando…';$('resultDialog').showModal();
   try{
     sendState();await stopMic();
@@ -93,12 +151,29 @@ $('resultLibrary').onclick=returnToLibrary;
 $('resultDialog').addEventListener('cancel',event=>{event.preventDefault();returnToLibrary();});
 $('play').onclick=run(()=>audio.paused?play():player.pause());$('next').onclick=run(nextSong);
 $('volume').oninput=()=>audio.volume=+$('volume').value/100;
-function renderLines(){rows=song.lines.map(line=>{const row=el('p');for(const note of line.notes)row.append(el('span','',note.text.replace(/^~(?=\s|$)/,'')));return row;});$('lyricsTrack').replaceChildren(...rows);currentLine=-1;}
-function lyrics(time){if(!song||!rows.length)return;let index=song.lines.findLastIndex(line=>line.start<=time);index=Math.max(0,index);if(index!==currentLine){rows.forEach((row,i)=>{row.classList.toggle('current',i===index);if(i!==index)for(const span of row.children){span.className='';span.style.removeProperty('--progress');}});currentLine=index;}
+const lyricMeasure=document.createElement('canvas').getContext('2d');
+function renderLines(){
+  if(!song||!$('lyricsViewport').clientWidth)return;
+  const probe=el('p','','Medir letra');$('lyricsTrack').replaceChildren(probe);
+  const style=getComputedStyle(probe);
+  lyricMeasure.font=`${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+  const width=Math.max(1,probe.clientWidth-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight)-8);
+  displayLines=layoutLyrics(song.lines,{maxWidth:width,measure:text=>lyricMeasure.measureText(text).width});
+  rows=displayLines.map(line=>{const row=el('p');for(const note of line.notes)row.append(el('span','',note.text));return row;});
+  $('lyricsTrack').replaceChildren(...rows);currentLine=-1;
+  lyrics(audio.currentTime+sync);
+}
+let lyricLayoutSize='';
+new ResizeObserver(()=>{
+  const viewport=$('lyricsViewport'),size=`${viewport.clientWidth}/${viewport.clientHeight}`;
+  if(viewport.clientWidth&&size!==lyricLayoutSize){lyricLayoutSize=size;renderLines();}
+}).observe($('lyricsViewport'));
+document.fonts.ready.then(()=>{if(song)renderLines();});
+function lyrics(time){if(!song||!rows.length)return;let index=displayLines.findLastIndex(line=>line.start<=time);index=Math.max(0,index);if(index!==currentLine){rows.forEach((row,i)=>{row.classList.toggle('current',i===index);if(i!==index)for(const span of row.children){span.className='';span.style.removeProperty('--progress');}});currentLine=index;}
   const active=rows[index];$('lyricsTrack').style.transform=`translateY(${$('lyricsViewport').clientHeight/2-active.offsetTop-active.offsetHeight/2}px)`;
-  [...active.children].forEach((span,i)=>{const note=song.lines[index].notes[i];span.className=time>=note.end?'sung':time>=note.start?'active':'';if(time>=note.start&&time<note.end)span.style.setProperty('--progress',Math.round((time-note.start)/(note.end-note.start)*100)+'%');});
-  const next=song.lines.find(line=>line.start>time),line=song.lines[index];
-  $('lyricCue').textContent=time<song.lines[0].start?`A voz começa em ${Math.ceil(song.lines[0].start-time)} s`:time>line.end&&next?`Instrumental · próxima frase em ${Math.ceil(next.start-time)} s`:time>song.lines.at(-1).end?'Final instrumental':'';
+  [...active.children].forEach((span,i)=>{const note=displayLines[index].notes[i];span.className=time>=note.end?'sung':time>=note.start?'active':'';if(time>=note.start&&time<note.end)span.style.setProperty('--progress',Math.round((time-note.start)/(note.end-note.start)*100)+'%');});
+  const next=displayLines.find(line=>line.start>time),line=displayLines[index];
+  $('lyricCue').textContent=time<displayLines[0].start?`A voz começa em ${Math.ceil(displayLines[0].start-time)} s`:time>line.end&&next?`Instrumental · próxima frase em ${Math.ceil(next.start-time)} s`:time>displayLines.at(-1).end?'Final instrumental':'';
 }
 function updateSync(){$('syncStatus').textContent=sync?'Ajuste desta música salvo neste navegador.':'O ajuste da letra é salvo por música neste navegador.';$('syncReset').textContent=`${sync>0?'+':''}${sync.toFixed(1).replace('.',',')} s`;lastTime=audio.currentTime;currentLine=-1;}
 function setSync(value){if(!song)return;sync=songSync(value);localStorage.setItem('sala-sync-'+song.id,String(sync));updateSync();resetScore();if(audio.currentTime>2)$('syncStatus').textContent='Ajuste salvo. Pontuação reiniciada para este trecho.';}
@@ -230,16 +305,49 @@ $('useTranscription').onclick=()=>$('finalLyrics').value=$('transcribedLyrics').
 $('compareLyrics').onclick=async()=>{const button=$('compareLyrics');button.disabled=true;try{renderComparison(await api('/import/'+reviewingJob+'/lyrics/compare',{reference:$('referenceLyrics').value}));}catch(error){$('lyricsReviewError').textContent=error.message;}finally{button.disabled=false;}};
 $('lyricsReviewForm').onsubmit=async event=>{event.preventDefault();const button=event.submitter;button.disabled=true;$('lyricsReviewError').textContent='';try{await api('/import/'+reviewingJob+'/lyrics',{lyrics:$('finalLyrics').value});$('lyricsReviewDialog').close();toast('Letra escolhida. A sincronização vai continuar.');}catch(error){$('lyricsReviewError').textContent=error.message;}finally{button.disabled=false;}};
 $('cancelLyricsImport').onclick=run(async()=>{await api('/import/'+reviewingJob+'/lyrics/cancel',{});$('lyricsReviewDialog').close();toast('Importação cancelada.');});
-$('phoneButton').onclick=()=>{$('phoneLinks').replaceChildren();for(const url of phoneUrls){const link=el('a','',url);link.href=url;link.target='_blank';link.rel='noopener';$('phoneLinks').append(link);}if(!phoneUrls.length)$('phoneLinks').append(el('p','','Conecte o computador à rede Wi-Fi e reinicie o servidor.'));$('phoneDialog').showModal();};
-if(remote){$('micButton').disabled=true;$('phoneButton').hidden=true;}
-window.addEventListener('pagehide',()=>{player.pause();void microphone.close();$('testAudio').pause();if(testUrl)URL.revokeObjectURL(testUrl);events.close();if(owner)void fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'release',clientId}),keepalive:true});});
+$('phoneButton').onclick=()=>{
+  $('phoneLinks').replaceChildren();
+  for(const url of phoneUrls){
+    const item=el('div','phone-link'),qr=el('img','phone-qr'),link=el('a','',url);
+    qr.src='/api/phone-qr?url='+encodeURIComponent(url);qr.alt='QR code para abrir o controle no celular';qr.width=280;qr.height=280;
+    link.href=url;link.target='_blank';link.rel='noopener';item.append(qr,link);$('phoneLinks').append(item);
+  }
+  if(!phoneUrls.length)$('phoneLinks').append(el('p','','Conecte o computador à rede Wi-Fi e reinicie o servidor.'));
+  $('preparePlayerStatus').textContent=remotePrepared?'PC preparado. Mantenha esta página aberta.':'';$('stopRemotePlayer').hidden=!remotePrepared;
+  $('phoneDialog').showModal();
+};
+$('preparePlayer').onclick=run(async()=>{
+  const button=$('preparePlayer');button.disabled=true;
+  try{
+    // Prime this same media element during an explicit click on the PC.
+    // This permits later playback requested through the phone on supported browsers.
+    if(audio.paused){
+      const previous={src:audio.getAttribute('src'),time:audio.currentTime,muted:audio.muted};
+      const tone=makeTestTone(48000,.06),silent=new Uint8Array(tone);silent.fill(0,44);
+      const url=URL.createObjectURL(new Blob([silent],{type:'audio/wav'}));
+      audio.muted=true;audio.src=url;
+      try{await audio.play();audio.pause();}
+      finally{audio.muted=previous.muted;URL.revokeObjectURL(url);if(previous.src){audio.src=previous.src;audio.load();audio.addEventListener('loadedmetadata',()=>{audio.currentTime=previous.time;},{once:true});}else{audio.removeAttribute('src');audio.load();}}
+    }
+    await api('/player/register',{clientId});remotePrepared=true;$('stopRemotePlayer').hidden=false;await heartbeatRemote();
+    $('preparePlayerStatus').textContent='PC preparado! O celular pode controlar a música e o microfone deste computador. Mantenha esta página aberta.';
+  }catch(error){$('preparePlayerStatus').textContent=error.message;throw error;}
+  finally{button.disabled=false;}
+});
+$('stopRemotePlayer').onclick=run(async()=>{
+  await api('/player/unregister',{clientId});remotePrepared=false;$('stopRemotePlayer').hidden=true;
+  if(owner&&audio.paused&&!microphone.active){owner=false;await action('release');}
+  $('preparePlayerStatus').textContent='Controle remoto desativado.';
+});
+if(remote){$('micButton').disabled=true;$('phoneButton').hidden=true;$('remotePanel').hidden=false;$('remoteName').append(document.querySelector('label[for="singer"]'),$('singer'));}
+window.addEventListener('pagehide',()=>{if(remotePrepared)void fetch('/api/player/unregister',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({clientId}),keepalive:true});player.pause();void microphone.close();$('testAudio').pause();if(testUrl)URL.revokeObjectURL(testUrl);events.close();if(owner)void fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'release',clientId}),keepalive:true});});
 try{await refreshLibrary();}catch(error){toast(error.message);}
 if(!remote)void populateDevices().catch(error=>{$('audioDiagnostic').textContent=error.message;});
 
 }
 
 async function captureDiagnostic() {
-  document.title='Teste isolado de áudio — Sala';
+  document.title='Teste isolado de áudio — Kamilioke';
   document.body.innerHTML=`<main style="display:block;max-width:850px;margin:auto"><p class="eyebrow">DIAGNÓSTICO LOCAL</p><h1>Som + microfone</h1><p>Este teste usa somente o player nativo e a captura do navegador. Não inicia análise de voz, pontuação, fila ou troca de saída.</p><section class="panel"><label>Música<select id="testSong"></select></label><audio id="minimalPlayer" controls style="width:100%;margin:1.5rem 0" preload="metadata"></audio><label>Modo de captura<select id="captureMode"><option value="default">Padrão do navegador</option><option value="raw">Sem cancelamento de eco, redução de ruído ou ganho automático</option></select></label><div style="display:flex;gap:1rem;margin:1.5rem 0;flex-wrap:wrap"><button class="primary" id="captureStart">Ligar microfone</button><button id="captureStop" disabled>Desligar microfone</button></div><p id="captureState" role="status">Microfone desligado.</p><pre id="captureDetails" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre></section><p>Toque a música, ligue o microfone e observe se o som continua por 20 segundos. Compare os dois modos com o microfone desligado entre eles.</p><p>Feche outras abas do karaokê para não misturar as músicas. Faça a mesma comparação no Chrome e no Edge.</p><a href="/">Voltar ao karaokê</a></main>`;
   const find=id=>document.getElementById(id),music=find('minimalPlayer');
   let capture=null,pending=false,closed=false;

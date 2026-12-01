@@ -1,6 +1,6 @@
-# Karaokê da Camili
+# Kamilioke
 
-Karaokê web para usar em casa, com tema rosa, lilás e ameixa. O computador reproduz a música e captura o microfone; o celular, na mesma rede Wi-Fi, pode escolher músicas e entrar na fila.
+Karaokê web para usar em casa, com tema rosa, lilás e ameixa. O computador reproduz a música e captura o microfone; o celular, na mesma rede Wi-Fi, pode escolher e preparar músicas, gerenciar a fila e controlar reprodução, volume e microfone do PC.
 
 ## Recursos
 
@@ -10,18 +10,20 @@ Karaokê web para usar em casa, com tema rosa, lilás e ameixa. O computador rep
 - Resultado ao terminar a música e recorde por música com o nome do cantor.
 - Busca no YouTube e importação com separação de áudio e geração de notas pelo processador externo.
 - Consulta gratuita ao LRCLIB e revisão da letra comparada à transcrição antes da sincronização.
+- Controle pelo celular com QR code, reprodução, pausa, volume e microfone do PC.
 - Fila, histórico, exclusão reversível e lixeira.
 
 ## Executar no Windows
 
-Requer Node.js 24 ou superior. Não há dependências npm.
+Requer Node.js 24 ou superior. Instale as dependências com `npm ci` antes do primeiro uso.
 
 ```powershell
 cd web-karaoke
+npm ci
 npm start
 ```
 
-Abra http://localhost:8787. O atalho `Abrir-Karaoke-Web.cmd` inicia o servidor em segundo plano e abre o navegador. `Fechar-Karaoke-Web.cmd` encerra o servidor. Não reinicie durante uma importação.
+Abra http://localhost:8787. Para usar o celular, clique em **Usar celular → Preparar PC para controle** e leia o QR code na mesma rede Wi-Fi. Mantenha a aba do computador aberta. O atalho `Abrir-Karaoke-Web.cmd` inicia o servidor em segundo plano e abre o navegador. `Fechar-Karaoke-Web.cmd` encerra o servidor. Não reinicie durante uma importação.
 
 Na primeira clonagem, a biblioteca começa vazia. Músicas, modelos e executáveis são dependências locais e não acompanham este repositório.
 

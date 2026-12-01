@@ -35,3 +35,9 @@
 
 /* Paleta do Karaokê da Camili: rosa, lilás e ameixa. */
 body{min-height:100vh;background:radial-gradient(ellipse at 12% 0%,#71305230,transparent 55%),radial-gradient(ellipse at 95% 35%,#8d56b018,transparent 50%),#190f1b}header{background:#241321d9}.brand{color:#ffc3e2}.song-card,.panel,.search{box-shadow:0 8px 28px #12081022}.song-card:hover{border-color:#9d5b83}.stage{border-color:#9d5b83}.legend-note{background:#ccadef}
+
+.phone-link{text-align:center;margin:1rem 0;padding:1rem;border:1px solid #794367;border-radius:12px}.phone-qr{display:block;max-width:100%;height:auto;margin:0 auto;background:#fff;border-radius:8px}.phone-link a{font-size:.85rem;margin-bottom:0}#preparePlayer{width:100%;margin-top:.7rem}#preparePlayerStatus{margin-top:.8rem}.remote-buttons{display:flex;gap:.6rem;flex-wrap:wrap}.remote-panel{border-color:#9d5b83}.remote-panel h2{line-height:1.4}.remote-panel label{margin:1rem 0}.remote-panel .segmented,.remote-panel .sync{flex-wrap:wrap;margin:1rem 0}.remote-help{margin:1rem 0 0}.remote-panel button{font-size:.9rem}.remote .brand:after{content:'Controle';font-size:.65rem;font-weight:500;color:var(--muted);letter-spacing:0;margin-left:.4rem}
+
+#stopRemotePlayer{width:100%;margin-top:.7rem}#remoteName{margin:1rem 0}.remote aside>.panel>.eyebrow{display:none}
+
+.remote-extra{margin-top:.7rem}.remote-extra summary{color:#eab0db}.remote-panel #remoteName label{margin-bottom:.5rem}.remote-panel .remote-help{font-size:.8rem}

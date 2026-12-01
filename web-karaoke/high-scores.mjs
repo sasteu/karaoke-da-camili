@@ -3,7 +3,7 @@ import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {songKey} from './song-trash.mjs';
 
-function valid(entry){return entry&&typeof entry.artist==='string'&&typeof entry.title==='string'&&Number.isFinite(entry.score)&&!entry.partial;}
+function valid(entry){return entry&&typeof entry.artist==='string'&&typeof entry.title==='string'&&Number.isFinite(entry.score);}
 export class HighScores {
   constructor(file){this.file=file;this.records=new Map();this.pending=Promise.resolve();}
   best(song){const record=this.records.get(songKey(song));return record?{score:record.score,singer:record.singer,date:record.date}:null;}

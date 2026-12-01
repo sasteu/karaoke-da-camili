@@ -1,4 +1,6 @@
 import http from 'node:http';
+import QRCode from 'qrcode';
+import {RemoteControl,remoteCommand} from './remote-control.mjs';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -29,7 +31,8 @@ function localMicrophoneRequest(req) {
 }
 let history=[];try{history=JSON.parse(await fsp.readFile(path.join(data,'historico.json'),'utf8'));}catch{}
 const highScores=new HighScores(path.join(data,'recordes.json'));await highScores.load(history);
-const publicState=()=>({...state,ownerSeen:undefined,jobs,history:history.slice(0,10)});
+const remoteControl=new RemoteControl({send:command=>{for(const client of clients)client.write(`event: command\ndata: ${JSON.stringify(command)}\n\n`);}});
+const publicState=()=>({...state,ownerSeen:undefined,remote:remoteControl.status(),jobs,history:history.slice(0,10)});
 function broadcast(){const event=`data: ${JSON.stringify(publicState())}\n\n`;for(const c of clients)c.write(event);}
 function libraryChanged(){for(const client of clients)client.write('event: library\ndata: {}\n\n');}
 const json=(res,obj,status=200)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(obj));};
@@ -146,6 +149,24 @@ const server=http.createServer(async(req,res)=>{try{
   const url=new URL(req.url,'http://localhost'),p=url.pathname;
   // JSON writes from other websites are rejected; only the local app controls the room.
   if(req.method==='POST') {const origin=req.headers.origin;if(origin&&origin!==`http://${req.headers.host}`)return json(res,{error:'Origem não permitida.'},403);if(!req.headers['content-type']?.includes('application/json'))return json(res,{error:'JSON esperado.'},415);}
+  if(p==='/api/phone-qr'&&req.method==='GET'){
+    const link=url.searchParams.get('url');if(!ips.includes(link))return json(res,{error:'Endereço de controle inválido.'},400);
+    const svg=await QRCode.toString(link,{type:'svg',errorCorrectionLevel:'M',margin:4,width:280,color:{dark:'#211021',light:'#ffffff'}});
+    res.writeHead(200,{'Content-Type':'image/svg+xml; charset=utf-8','Cache-Control':'no-store'});return res.end(svg);
+  }
+  if(p==='/api/remote'&&req.method==='POST')return json(res,await remoteControl.dispatch(remoteCommand(await body(req),library)));
+  if(p.startsWith('/api/player/')&&req.method==='POST'){
+    if(!localMicrophoneRequest(req))return json(res,{error:'Prepare o player pelo localhost no computador.'},403);
+    const input=await body(req);if(!/^[\w-]{1,80}$/.test(input.clientId||''))throw new Error('Sessão inválida.');
+    if(p==='/api/player/register'){
+      if(state.owner&&state.owner!==input.clientId&&Date.now()-state.ownerSeen<20000)return json(res,{error:'Há outro player ativo. Feche a outra aba antes de preparar este PC.'},409);
+      remoteControl.register(input.clientId);
+    }else if(p==='/api/player/unregister')remoteControl.unregister(input.clientId);
+    else if(p==='/api/player/heartbeat')remoteControl.touch(input.clientId,input);
+    else if(p==='/api/player/ack')remoteControl.acknowledge(input.clientId,input);
+    else return json(res,{error:'Operação inválida.'},404);
+    broadcast();return json(res,{ok:true});
+  }
   if(p==='/api/library'){await scan();return json(res,{songs:songs(),phoneUrls:ips,trashSupported:true,trashCount:songTrash.records.length});}
   if(p==='/api/library/trash'&&req.method==='GET')return json(res,{songs:songTrash.list()});
   if(p==='/api/library/delete'&&req.method==='POST'){
@@ -231,10 +252,10 @@ const server=http.createServer(async(req,res)=>{try{
       if(resultPayload.newRecord)libraryChanged();
     }
     broadcast();return json(res,{ok:true,...resultPayload});}
-  const staticFiles={'/':'index.html','/app.mjs':'app.mjs','/music.mjs':'music.mjs','/audio-engine.mjs':'audio-engine.mjs','/style.css':'style.css'};if(staticFiles[p])return serveFile(req,res,path.join(dir,'public',staticFiles[p]),p.endsWith('.mjs')?'text/javascript; charset=utf-8':p.endsWith('.css')?'text/css; charset=utf-8':'text/html; charset=utf-8');
+  const staticFiles={'/':'index.html','/app.mjs':'app.mjs','/music.mjs':'music.mjs','/lyrics-layout.mjs':'lyrics-layout.mjs','/session.mjs':'session.mjs','/audio-engine.mjs':'audio-engine.mjs','/style.css':'style.css'};if(staticFiles[p])return serveFile(req,res,path.join(dir,'public',staticFiles[p]),p.endsWith('.mjs')?'text/javascript; charset=utf-8':p.endsWith('.css')?'text/css; charset=utf-8':'text/html; charset=utf-8');
   json(res,{error:'Não encontrado.'},404);
 }catch(e){if(!res.headersSent)json(res,{error:e.message},400);else res.end();}});
-const heartbeat=setInterval(()=>{for(const c of clients)c.write(': heartbeat\n\n');},10000);heartbeat.unref();
+const heartbeat=setInterval(()=>{broadcast();for(const c of clients)c.write(': heartbeat\n\n');},10000);heartbeat.unref();
 server.listen(port,'0.0.0.0',()=>{console.log(`Sala Karaokê: http://localhost:${port}`);for(const ip of ips)console.log('Controle pelo celular:',ip);});
 server.on('error',e=>{console.error(e.code==='EADDRINUSE'?`O karaokê já está aberto em http://localhost:${port}`:e);process.exit(1);});
-function shutdown(){nativeMic.stop();ownedBackend?.kill();for(const c of clients)c.end();server.close(()=>process.exit());}process.on('SIGINT',shutdown);process.on('SIGTERM',shutdown);
+function shutdown(){remoteControl.close();nativeMic.stop();ownedBackend?.kill();for(const c of clients)c.end();server.close(()=>process.exit());}process.on('SIGINT',shutdown);process.on('SIGTERM',shutdown);

@@ -13,6 +13,7 @@ test('Library, audio ranges, shared queue and single-player ownership',async t=>
   t.after(()=>child.kill());let ready=false,output='';child.stdout.on('data',b=>output+=b);child.stderr.on('data',b=>output+=b);
   for(let i=0;i<50;i++){await new Promise(r=>setTimeout(r,100));if(output.includes('Sala Karaokê:')){ready=true;break;}if(child.exitCode!==null)break;}assert.ok(ready,output);
   const base=`http://127.0.0.1:${port}`,get=async p=>(await fetch(base+p)).json(),post=async(p,b,extra={})=>fetch(base+p,{method:'POST',headers:{'Content-Type':'application/json',...extra},body:JSON.stringify(b)});
+  const layoutModule=await fetch(base+'/lyrics-layout.mjs');assert.equal(layoutModule.status,200);assert.match(layoutModule.headers.get('content-type'),/javascript/);assert.match(await layoutModule.text(),/export function layoutLyrics/);
   const resolved=await post('/api/import/resolve',{value:'https://www.google.com/search?q=artista+musica+letra'});assert.equal((await resolved.json()).query,'artista musica');
   assert.equal((await get('/api/import/missing/lyrics')).error,'Revisão de letra não encontrada.');
   assert.equal((await post('/api/import',{url:'https://www.google.com/search?q=musica'})).status,400);
@@ -21,6 +22,22 @@ test('Library, audio ranges, shared queue and single-player ownership',async t=>
   const badHost=await new Promise((resolve,reject)=>{const req=httpRequest(base+'/api/microphone/devices',{headers:{Host:'other.example'}},res=>{res.resume();resolve(res.statusCode);});req.on('error',reject);req.end();});assert.equal(badHost,403);
   assert.equal((await fetch(base+'/api/microphone/devices',{headers:{'Sec-Fetch-Site':'cross-site'}})).status,403);
   const lib=await get('/api/library');assert.ok(lib.songs.length);const song=lib.songs[0];assert.ok(song.noteCount>0);assert.ok(!(JSON.stringify(lib).includes('C:\\Users')),'API must not expose filesystem paths');
+  const sessionModule=await fetch(base+'/session.mjs');assert.equal(sessionModule.status,200);
+  assert.equal((await post('/api/remote',{action:'play'})).status,400);
+  assert.equal((await post('/api/player/register',{clientId:'remote'},{Origin:'http://outro-host'})).status,403);
+  assert.equal((await post('/api/player/register',{clientId:'prepared-pc'})).status,200);
+  assert.equal((await get('/api/room')).remote.ready,true);
+  const controllerEvents=await fetch(base+'/api/events'),reader=controllerEvents.body.getReader(),decoder=new TextDecoder();
+  t.after(()=>reader.cancel());let stream='';
+  const commandRequest=post('/api/remote',{action:'select',songId:song.id,singer:'Ana'});
+  let command;
+  while(!command){const chunk=await reader.read();stream+=decoder.decode(chunk.value,{stream:true});const frames=stream.split('\n\n');stream=frames.pop();for(const frame of frames)if(frame.startsWith('event: command\n'))command=JSON.parse(frame.split('data: ')[1]);}
+  assert.equal(command.target,'prepared-pc');assert.equal(command.songId,song.id);assert.equal(command.singer,'Ana');
+  assert.equal((await post('/api/player/ack',{clientId:'wrong-pc',id:command.id})).status,400);
+  assert.equal((await post('/api/player/ack',{clientId:'prepared-pc',id:command.id})).status,200);
+  assert.equal((await commandRequest).status,200);
+  assert.equal((await fetch(base+'/api/phone-qr?url='+encodeURIComponent('https://other.example'))).status,400);
+  if(lib.phoneUrls.length){const qr=await fetch(base+'/api/phone-qr?url='+encodeURIComponent(lib.phoneUrls[0]));assert.equal(qr.status,200);assert.match(qr.headers.get('content-type'),/image\/svg/);assert.match(await qr.text(),/<svg/);}
   const chart=await get('/api/song/'+song.id);assert.ok(chart.notes.length);assert.ok(chart.lines.length);
   assert.ok(!JSON.stringify(lib).includes('uploads'),'Track paths must stay private');
   if(chart.hasOriginal){const original=await fetch(base+'/api/song/'+song.id+'/audio?track=original',{headers:{Range:'bytes=0-15'}});assert.equal(original.status,206);assert.equal((await original.arrayBuffer()).byteLength,16);}
@@ -36,9 +53,10 @@ test('Library, audio ranges, shared queue and single-player ownership',async t=>
   const queued=(await get('/api/room')).queue[0];await post('/api/action',{action:'consume',clientId:'player-b',id:queued.id});assert.equal((await get('/api/room')).queue.length,0);
   const result=async(singer,score,partial=false)=>(await post('/api/action',{action:'result',clientId:'player-b',songId:song.id,singer,score,partial})).json();
   assert.equal((await result('Ana',8000)).newRecord,true);
-  assert.equal((await result('Beto',9000,true)).newRecord,false);
+  assert.equal((await result('Beto',9000,true)).newRecord,true);
   assert.equal((await result('Carlos',7000)).newRecord,false);
   const record=(await get('/api/library')).songs.find(s=>s.id===song.id).highScore;
-  assert.equal(record.score,8000);assert.equal(record.singer,'Ana');
-  assert.equal(JSON.parse(await fs.readFile(path.join(data,'recordes.json'),'utf8'))[0].singer,'Ana');
+  assert.equal(record.score,9000);assert.equal(record.singer,'Beto');
+  assert.equal(JSON.parse(await fs.readFile(path.join(data,'recordes.json'),'utf8'))[0].singer,'Beto');
+  await post('/api/player/unregister',{clientId:'prepared-pc'});assert.equal((await get('/api/room')).remote.ready,false);
 });

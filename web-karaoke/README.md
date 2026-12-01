@@ -1,4 +1,4 @@
-# Karaokê da Camili
+# Kamilioke
 
 O karaokê roda em http://localhost:8787. Execute `Abrir-Karaoke-Web.cmd` na pasta principal. Biblioteca e modelos existentes são preservados. Não há publicação na internet.
 
@@ -6,7 +6,7 @@ O karaokê roda em http://localhost:8787. Execute `Abrir-Karaoke-Web.cmd` na pas
 
 Escolha **Cantar** em uma música e ative o microfone antes de reproduzir para pontuar desde o início. A pontuação vai de 0 a 10.000, aceita oitavas diferentes e não dá pontos ao silêncio. **Instrumental** e **Com voz original** preservam a posição. A sincronia da letra pode ser ajustada manualmente.
 
-Importação por link, busca no YouTube, fila e histórico continuam disponíveis. Em **Usar celular**, abra o endereço de rede no celular conectado ao mesmo Wi-Fi para escolher músicas e entrar na fila. Reprodução e microfone ficam no computador.
+Importação por link, busca no YouTube, fila e histórico continuam disponíveis. Em **Usar celular**, abra o endereço de rede no celular conectado ao mesmo Wi-Fi para escolher e preparar músicas, revisar letras, gerenciar a fila e comandar reprodução, pausa, volume, faixas, sincronia e microfone. Reprodução e captura de voz ficam no computador.
 
 ## Microfone nativo local
 
@@ -30,7 +30,7 @@ A preferência de comunicações do Windows e as melhorias dos alto-falantes tes
 
 ## Desenvolvimento e cópias anteriores
 
-Sem dependências npm. `npm start` inicia o servidor na porta 8787. Alterações no frontend só precisam de atualização da página; alterações no servidor exigem reinício. Não reinicie durante uma importação de música.
+Execute `npm ci` antes do primeiro uso. `npm start` inicia o servidor na porta 8787. Alterações no frontend só precisam de atualização da página; alterações no servidor exigem reinício. Não reinicie durante uma importação de música.
 
 A versão anterior da interface está em `../dados/web-karaoke/backup-antes-reconstrucao-2026-11-26/`. Músicas ficam em `../musicas`; modelos e dados em `../dados`.
 
@@ -84,4 +84,22 @@ Revisões que já terminaram a transcrição e estão aguardando escolha da letr
 
 Ao terminar o áudio, a tela mostra a pontuação de 0 a 10.000, o cantor e o botão **Voltar à biblioteca**. O microfone é encerrado ao finalizar. Cada cartão mostra a maior pontuação e quem a fez; empates preservam o primeiro recordista. Preencha o nome do cantor antes da rodada.
 
-Os recordes são salvos em `../dados/web-karaoke/recordes.json`, separados do limite de 100 resultados do histórico. Resultados completos disponíveis no histórico antigo são aproveitados. Pontuações de trechos iniciados após a primeira nota aparecem no resultado e no histórico, mas não disputam recorde.
+Os recordes são salvos em `../dados/web-karaoke/recordes.json`, separados do limite de 100 resultados do histórico. Todos os resultados disponíveis no histórico antigo são aproveitados, inclusive pontuações parciais. A maior pontuação salva vale como recorde, mesmo quando o microfone foi ativado durante a música.
+
+## Quebra automática das letras
+
+O player divide frases longas em trechos que cabem na largura real da área de leitura, preferindo palavras inteiras e pausas. Trechos muito demorados também são divididos. O layout é recalculado ao redimensionar a tela e funciona nas músicas já importadas, sem gerar novamente os arquivos.
+
+As notas originais e a pontuação não são alteradas. Se uma única nota contiver várias palavras ou um texto maior que a tela, são usados fragmentos somente para exibição, com o intervalo visual repartido proporcionalmente ao texto; esse caso não fornece sincronização individual de palavras que não existe no arquivo de origem.
+
+## Celular, QR code e controle do PC
+
+No computador, abra `http://localhost:8787`, atualize a página e escolha **Usar celular → Preparar PC para controle**. O clique prepara o elemento de áudio para reprodução remota e registra esta aba como player. Mantenha a aba aberta. A câmera do celular pode ler o QR code no mesmo Wi-Fi; o endereço escrito abaixo continua disponível. **Desativar controle remoto** encerra o registro. Fechar a aba ou perder o heartbeat por 20 segundos também desativa sua disponibilidade.
+
+O QR code é gerado localmente pela dependência `qrcode`, sem serviço externo. Execute `npm ci` na pasta `web-karaoke` antes do primeiro uso em outra máquina. Ao iniciar uma música pelo celular, o diálogo do QR code fecha no PC para liberar a leitura da letra.
+
+Qualquer acesso por um endereço de rede entra no modo controle, mesmo sem `?controle=1`. A biblioteca, os recordes, a fila e a preparação vêm do mesmo servidor do PC. O identificador da aba tem alternativa a `crypto.randomUUID`, indisponível em vários navegadores quando o acesso usa HTTP pelo IP; essa ausência antes interrompia a inicialização e deixava a biblioteca vazia.
+
+O celular oferece **Cantar no PC**, reproduzir/pausar, próxima da fila, volume, instrumental/voz original, ajuste da letra, nome do cantor, ativar/desativar o microfone do PC e retorno à biblioteca no computador. Busca, importação, comparação de letra, lixeira e fila continuam nas mesmas telas. O celular não carrega áudio, não captura voz nem assume a propriedade do player. Tela cheia continua sendo ativada no computador, pois o navegador exige interação local para isso. A seleção de outra música durante reprodução pede pausa antes, evitando substituir sem querer a rodada atual.
+
+Comandos são enviados por SSE ao PC preparado, executados em sequência e confirmados pelo PC. Falha de reprodução ou timeout aparece no controle, sem confirmar sucesso. Os endpoints diretos de captura nativa e registro/confirmação de player permanecem restritos a localhost. O controle é destinado a uma rede doméstica confiável; não foi publicado na internet.
